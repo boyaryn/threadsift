@@ -7,24 +7,31 @@ from sqlalchemy import Connection, Engine, text
 from threadsift.domain import (
     CollectedAuthor,
     CollectedItem,
+    ProfilePicture,
     StoreOutcome,
     StoreSummary,
     ThreadBaseline,
 )
+from threadsift.images import image_size, should_replace
+
+# A profile picture is a few tens of KB; anything much bigger is not one.
+MAX_PICTURE_BYTES = 2 * 1024 * 1024
 
 UPSERT_AUTHOR = text(
     """
-    INSERT INTO authors (id, username, display_name, is_verified, profile_pic_url,
-                         first_seen_at, last_seen_at)
-    VALUES (:id, :username, :display_name, :is_verified, :profile_pic_url, :now, :now)
+    INSERT INTO authors (id, username, display_name, is_verified, first_seen_at, last_seen_at)
+    VALUES (:id, :username, :display_name, :is_verified, :now, :now)
     ON CONFLICT (id) DO UPDATE SET
         username = EXCLUDED.username,
         display_name = COALESCE(EXCLUDED.display_name, authors.display_name),
         is_verified = EXCLUDED.is_verified,
-        profile_pic_url = COALESCE(EXCLUDED.profile_pic_url, authors.profile_pic_url),
         last_seen_at = EXCLUDED.last_seen_at
     """
 )
+
+SELECT_AUTHOR_PICTURE = text("SELECT profile_picture FROM authors WHERE id = :id FOR UPDATE")
+
+UPDATE_AUTHOR_PICTURE = text("UPDATE authors SET profile_picture = :picture WHERE id = :id")
 
 SELECT_POST = text(
     """
@@ -128,10 +135,26 @@ class ArchiveRepository:
                 "username": author.username,
                 "display_name": author.display_name,
                 "is_verified": author.is_verified,
-                "profile_pic_url": author.profile_pic_url,
                 "now": now,
             },
         )
+        if author.profile_picture is not None:
+            self._keep_best_picture(connection, author.id, author.profile_picture)
+
+    @staticmethod
+    def _keep_best_picture(connection: Connection, author_id: str, picture: ProfilePicture) -> None:
+        """Store the picture if the author has none, or if it is larger than the stored one.
+        Nothing is ever removed or replaced by a smaller picture or one of unknown size."""
+        if not picture.data or len(picture.data) > MAX_PICTURE_BYTES:
+            return
+        stored = connection.execute(SELECT_AUTHOR_PICTURE, {"id": author_id}).scalar()
+        stored_data = bytes(stored) if stored is not None else None
+        if stored_data == picture.data:
+            return
+        new_size = picture.size or image_size(picture.data)
+        stored_size = image_size(stored_data) if stored_data is not None else None
+        if should_replace(stored_data is not None, stored_size, new_size):
+            connection.execute(UPDATE_AUTHOR_PICTURE, {"id": author_id, "picture": picture.data})
 
     def _upsert_post(
         self, connection: Connection, item: CollectedItem, now: datetime

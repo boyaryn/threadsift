@@ -178,6 +178,71 @@ def test_read_only_columns_are_rejected(engine, column) -> None:
     assert one(engine, "SELECT latest_text FROM posts WHERE id = 'A'")["latest_text"] == "Agreed, I installed some"
 
 
+# --- author display name and profile picture ------------------------------
+
+LAST_NINE = ["root_text", "parent_text", "text", "username", "display_name", "profile_picture",
+             "is_evidence", "is_lead", "author_type"]
+PICTURE = b"\xff\xd8 a picture \xff\xd9"
+
+
+def give_bob_a_face(engine: Engine) -> None:
+    run(engine, "UPDATE authors SET display_name = 'Bob B.', profile_picture = :p WHERE id = 'u2'", p=PICTURE)
+
+
+def stored_author(engine: Engine, author_id: str = "u2") -> dict:
+    return one(engine, "SELECT display_name, profile_picture FROM authors WHERE id = :id", id=author_id)
+
+
+@pytest.mark.parametrize("view", ["review_queue", "review_items"])
+def test_the_views_end_with_the_required_columns_in_order(engine, view) -> None:
+    columns = rows(engine, "SELECT column_name FROM information_schema.columns "
+                           "WHERE table_schema = 'public' AND table_name = :v ORDER BY ordinal_position", v=view)
+    names = [c["column_name"] for c in columns]
+    assert names[-9:] == LAST_NINE
+    assert len(names) == len(set(names))
+    assert {"post_id", "author_id", "author_status", "trait", "depth", "url"} <= set(names)
+
+
+@pytest.mark.parametrize("view", ["review_queue", "review_items"])
+def test_the_views_show_the_authors_name_and_picture(engine, view) -> None:
+    give_bob_a_face(engine)
+    shown = one(engine, f"SELECT username, display_name, profile_picture FROM {view} WHERE post_id = 'A'")
+    assert shown["username"] == "bob" and shown["display_name"] == "Bob B."
+    assert bytes(shown["profile_picture"]) == PICTURE
+
+
+@pytest.mark.parametrize("view", ["review_queue", "review_items"])
+def test_an_author_without_a_picture_or_display_name_still_appears(engine, view) -> None:
+    shown = one(engine, f"SELECT display_name, profile_picture FROM {view} WHERE post_id = 'B'")
+    assert shown == {"display_name": None, "profile_picture": None}
+
+
+def test_a_reviewed_item_in_the_full_list_still_shows_the_authors_picture(engine) -> None:
+    give_bob_a_face(engine)
+    review(engine, "A", True, False)
+    assert "A" not in queue_ids(engine)
+    shown = one(engine, "SELECT display_name, profile_picture, is_evidence FROM review_items WHERE post_id = 'A'")
+    assert shown["display_name"] == "Bob B." and bytes(shown["profile_picture"]) == PICTURE
+    assert shown["is_evidence"] is True
+
+
+@pytest.mark.parametrize("view", ["review_queue", "review_items"])
+@pytest.mark.parametrize("column, value", [("display_name", "'renamed'"), ("profile_picture", "'\\x00'::bytea")])
+def test_the_display_name_and_picture_cannot_be_edited_through_a_view(engine, view, column, value) -> None:
+    give_bob_a_face(engine)
+    before = stored_author(engine)
+    with pytest.raises(Exception, match="read-only"):
+        run(engine, f"UPDATE {view} SET {column} = {value} WHERE post_id = 'A'")
+    assert stored_author(engine) == before
+
+
+def test_setting_a_flag_by_column_name_in_the_queue_still_stores_the_review(engine) -> None:
+    give_bob_a_face(engine)
+    run(engine, "UPDATE review_queue SET is_evidence = true WHERE post_id = 'A'")
+    assert stored_review(engine, "A")["is_evidence"] is True
+    assert "A" not in queue_ids(engine)
+
+
 def test_read_only_change_alongside_a_valid_edit_changes_nothing(engine) -> None:
     with pytest.raises(Exception, match="read-only"):
         run(engine, "UPDATE review_items SET is_evidence = true, text = 'x' WHERE post_id = 'A'")

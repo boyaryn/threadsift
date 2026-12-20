@@ -13,7 +13,7 @@ as that many new replies have been found, looking first where a reply count chan
 """
 import random
 from collections.abc import Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 from threadsift.collection.browser import PageDriver
 from threadsift.collection.budget import BudgetExhausted
@@ -21,7 +21,15 @@ from threadsift.collection.capture import Payload, ResponseCapture
 from threadsift.collection.extract import Extraction, ExtractionError, extract
 from threadsift.collection.monitor import Monitor
 from threadsift.config import LimitsConfig
-from threadsift.domain import CollectedItem, StoreOutcome, StoreSummary, ThreadBaseline
+from threadsift.domain import (
+    CollectedAuthor,
+    CollectedItem,
+    ProfilePicture,
+    StoreOutcome,
+    StoreSummary,
+    ThreadBaseline,
+)
+from threadsift.images import pixel_count
 
 # A scroll that brings nothing new this many times in a row ends paging a post's replies.
 MAX_EMPTY_SCROLLS = 3
@@ -72,6 +80,8 @@ class Expander:
         self._growth: int | None = None  # new replies to find; None collects in full
         self._items: dict[str, CollectedItem] = {}
         self._stored: dict[str, CollectedItem] = {}
+        self._pictures: dict[str, ProfilePicture] = {}  # best picture received per author this URL
+        self._pictured: set[str] = set()  # authors whose current best picture has been stored
         self._visited: set[str] = set()
         self._more: dict[str, bool] = {}
         self._summary = StoreSummary()
@@ -82,7 +92,9 @@ class Expander:
         self.scroll_log = []
         self._capture.begin_url(code)
         try:
-            return self._collect(url, code)
+            result = self._collect(url, code)
+            self._store_late_pictures()
+            return result
         finally:
             self._capture.end_url()
 
@@ -251,10 +263,50 @@ class Expander:
                 self._depth_cut = True
                 continue
             self._items[item.id] = item
+            with_picture = self._with_picture(item)
             if self._stored.get(item.id) != item:
-                self._summary.add(self._store(item))
+                self._summary.add(self._store(with_picture))
                 self._stored[item.id] = item
+                self._mark_pictured(item.author)
+            elif self._needs_picture_stored(item.author):
+                # Only the author's picture is new: store it once, through this item. The
+                # item itself is unchanged, so it is not counted again.
+                self._store(with_picture)
+                self._mark_pictured(item.author)
         self._more.update(extraction.more_replies)
+
+    # --- profile pictures ------------------------------------------------------
+
+    def _best_picture(self, author: CollectedAuthor) -> ProfilePicture | None:
+        """The largest picture received so far for the author this URL, or None."""
+        known = self._pictures.get(author.id)
+        found = self._capture.picture_for(author.picture_addresses) if author.picture_addresses else None
+        if found is not None and (known is None or pixel_count(found.size) > pixel_count(known.size)):
+            self._pictures[author.id] = known = found
+            self._pictured.discard(author.id)
+        return known
+
+    def _with_picture(self, item: CollectedItem) -> CollectedItem:
+        picture = self._best_picture(item.author)
+        if picture is None:
+            return item
+        return replace(item, author=replace(item.author, profile_picture=picture))
+
+    def _needs_picture_stored(self, author: CollectedAuthor) -> bool:
+        return author.id in self._pictures and author.id not in self._pictured
+
+    def _mark_pictured(self, author: CollectedAuthor) -> None:
+        if author.id in self._pictures:
+            self._pictured.add(author.id)
+
+    def _store_late_pictures(self) -> None:
+        """Pictures that arrived after the last item naming them was ingested."""
+        for item in self._items.values():
+            if item.author.picture_addresses:
+                self._best_picture(item.author)
+            if self._needs_picture_stored(item.author):
+                self._store(self._with_picture(item))
+                self._mark_pictured(item.author)
 
     def _children_count(self) -> dict[str, int]:
         counts: dict[str, int] = {}

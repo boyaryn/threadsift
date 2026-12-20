@@ -159,7 +159,9 @@ Collected items start unreviewed. You review by editing rows of views in any dat
 | `author_candidates` | Decide on authors who have evidence items but no status or type yet. | `author_status`, `author_type` |
 | `collection_yield` | See which URLs were worth the collection effort (read-only). | none |
 
-Each item row shows the item's text, its direct parent's text, the thread's top-level post text and the author. A review sets two independent flags, `is_evidence` (the item shows its author has the trait) and `is_lead` (replies to it are likely to be evidence). A row with both flags empty is unreviewed; setting a flag to `NULL` while the other is also empty takes the review back. Every review made through a view is stored as a human review (reviewer kind `human`, reviewer name `human`) with the current time, whichever database role your client is connected as. Editing any other column (for example `text`) is rejected.
+Each item row shows the item's text, its direct parent's text, the thread's top-level post text and the author. In `review_queue` and `review_items` the last nine columns are always, in this order: `root_text`, `parent_text`, `text`, `username`, `display_name`, `profile_picture`, `is_evidence`, `is_lead`, `author_type`; the other columns (ids, depth, counts, `author_status` and so on) come before them. A review sets two independent flags, `is_evidence` (the item shows its author has the trait) and `is_lead` (replies to it are likely to be evidence). A row with both flags empty is unreviewed; setting a flag to `NULL` while the other is also empty takes the review back. Every review made through a view is stored as a human review (reviewer kind `human`, reviewer name `human`) with the current time, whichever database role your client is connected as. Editing any other column (for example `text`) is rejected.
+
+`display_name` and `profile_picture` come from the author's record and are read-only. `profile_picture` is the image itself (binary), so a database client can show it: in DBeaver, open the cell's value panel (F7) and choose the image view; psql shows it as hexadecimal text. It is filled only from images Chrome already loads while collecting a page; nothing is requested for it, and when Threads offers several sizes the largest received is kept. In practice Chrome loads only the 150 × 150 version while a post page is collected (a real run received that size alone for 89 authors, and no 320 × 320 one), so expect small pictures; collection never requests a larger one, because that would be an extra request. An author has no picture until a collection receives one, and authors collected before this was added get theirs the next time they are collected. Every row carries its picture, so name the columns you need instead of `SELECT *` when you only want text.
 
 `author_status` is `unknown` or `match` and is set only by you; marking items as evidence never changes it. `author_type` is chosen from the list described above, and a value outside the list is rejected.
 
@@ -275,7 +277,7 @@ Each row shows when a run started, how long it took, how it ended, the page acti
 uv run threadsift run --capture .capture
 ```
 
-collects only the first pending URL and saves everything it captured to `.capture/<shortcode>/` (git-ignored), in the format of `tests/fixtures/`. See Test fixtures.
+collects only the first pending URL and saves everything it captured to `.capture/<shortcode>/` (git-ignored), in the format of `tests/fixtures/`. See Test fixtures. The folder also gets `images.json`, which lists the images the browser received for that URL: each one's path without the query string, its size variant (for example `dst-jpg_s320x320_tt6`) and status, never the image or its signature. It shows which sizes of an author's profile picture arrive.
 
 Exit codes: 0 when the run completed, hit its URL limit or action budget; 1 for `blocked`, `early_warning`, `error`, a refused start or a missing session; 130 for Ctrl+C.
 
@@ -291,6 +293,7 @@ Do this once, on the machine that runs collection, before relying on the app. It
    - The summary says how the run ended. `uv run threadsift runs` lists it.
    - The account shows nothing new: no likes, follows, replies or reposts.
    - `post` rows have parents and depths (`SELECT code, parent_id, depth FROM posts ORDER BY depth`), and `review_queue` lists the items.
+   - `.capture/<shortcode>/images.json` lists the image responses of the run. Look for the post author's profile picture in two sizes (the same path, `s150x150` and `s320x320`): `profile_picture` keeps the larger one that arrived. If only the small one is there, that is all collection can store.
    - `.capture/<shortcode>/scroll-log.json` has one entry per scroll that loaded replies: `scroll_in_batch` counts the scrolls it took to get a batch (the entry with `new_items` above 0 closes a batch), and `px_to_end_before` is how far from the end of the page the window was.
 6. **If the run stops** on `blocked` or `early_warning`, do not override the cool-down. Note the reason shown and look at `runs`.
 7. **Report back:** the run summary, the scroll log, and anything that looked unlike a person using the app (long freezes, odd jumps, windows stealing focus).

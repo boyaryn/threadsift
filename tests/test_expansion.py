@@ -16,6 +16,7 @@ from threadsift.intake.queue import UrlQueue
 
 from tests.fake_threads import GRAPHQL, FakeThreads
 from tests.fakes import FakeNetResponse, FakePage, Timeline
+from tests.pictures import picture
 
 
 class Run:
@@ -452,3 +453,143 @@ def test_the_scroll_log_starts_afresh_for_each_url() -> None:
     run.budget.start_url()
     run.collect("A")
     assert len(run.expander.scroll_log) == 1
+
+
+# --- profile pictures ------------------------------------------------------------
+
+ALICE_SMALL = "https://cdn.invalid/v/alice_n.jpg?stp=dst-jpg_s150x150_tt6&oh=1"
+ALICE_BIG = "https://cdn.invalid/v/alice_n.jpg?stp=dst-jpg_s320x320_tt6&oh=2"
+SMALL, BIG = picture(150, 150), picture(320, 320)
+
+
+def pictured_tree() -> FakeThreads:
+    """A is by alice, with replies by alice (twice) and by bob, who has no picture."""
+    site = (FakeThreads(page_size=2).add("A", author="alice").add("B", "A", author="alice")
+            .add("C", "A", author="bob").add("D", "A", author="alice").add("E", "A", author="bob"))
+    site.pictures["alice"] = ALICE_SMALL
+    return site
+
+
+def image(url: str, data: bytes) -> FakeNetResponse:
+    return FakeNetResponse(url, 200, raw=data, resource_type="image")
+
+
+def around_goto(run: Run, before: list | None = None, after: list | None = None) -> None:
+    """Make the page emit images just before and/or just after it serves a post's data."""
+    serve = run.page.on_goto
+
+    def goto(url: str) -> None:
+        for response in before or []:
+            run.page.emit("response", response)
+        serve(url)
+        for response in after or []:
+            run.page.emit("response", response)
+
+    run.page.on_goto = goto
+
+
+def pictures_stored(run: Run, username: str) -> list:
+    return [i.author.profile_picture for i in run.stored
+            if i.author.username == username and i.author.profile_picture is not None]
+
+
+def test_a_picture_that_arrives_before_the_data_naming_it_is_stored_with_the_author() -> None:
+    run = Run(pictured_tree())
+    around_goto(run, before=[image(ALICE_SMALL, SMALL)])
+    run.collect("A")
+    alice = [i for i in run.stored if i.author.username == "alice"]
+    assert alice and all(i.author.profile_picture.data == SMALL for i in alice)
+    assert all(i.author.picture_addresses == (ALICE_SMALL,) for i in alice)
+
+
+def emit_on_scroll(run: Run, *responses) -> None:
+    scroll = run.page.on_scroll
+    run.page.on_scroll = lambda: (scroll(), [run.page.emit("response", r) for r in responses])
+
+
+def test_a_picture_that_arrives_after_its_authors_items_were_stored_is_stored_once_more() -> None:
+    run = Run(pictured_tree())  # the first page holds A, B, C; D and E load on the first scroll
+    emit_on_scroll(run, image(ALICE_SMALL, SMALL))
+    result = run.collect("A")
+    first_page = [i for i in run.stored[:3]]
+    assert all(i.author.profile_picture is None for i in first_page)
+    carriers = [i.code for i in run.stored[3:] if i.author.profile_picture is not None and i.author.username == "alice"]
+    assert sorted(carriers) in (["A", "D"], ["B", "D"])  # one earlier item re-stored, plus the new D
+    assert result.summary.new == 5 and result.summary.unchanged == 0 and result.summary.updated == 0
+
+
+def test_a_larger_picture_on_a_later_scroll_improves_the_stored_one() -> None:
+    run = Run(pictured_tree())
+    around_goto(run, before=[image(ALICE_SMALL, SMALL)])
+    emit_on_scroll(run, image(ALICE_BIG, BIG))
+    run.collect("A")
+    assert run.site.scrolled["A"] >= 1
+    stored = pictures_stored(run, "alice")
+    assert stored[0].data == SMALL and stored[-1].data == BIG
+    bigs = [i.code for i in run.stored if i.author.username == "alice" and i.author.profile_picture
+            and i.author.profile_picture.data == BIG]
+    assert sorted(bigs) in (["A", "D"], ["B", "D"])  # one earlier item re-stored, plus the new D
+
+
+def test_a_smaller_picture_on_a_later_scroll_changes_nothing() -> None:
+    run = Run(pictured_tree())
+    around_goto(run, before=[image(ALICE_BIG, BIG)])
+    emit_on_scroll(run, image(ALICE_SMALL, SMALL))
+    run.collect("A")
+    assert {p.data for p in pictures_stored(run, "alice")} == {BIG}
+
+
+def test_the_larger_size_is_used_though_the_data_names_only_the_smaller_address() -> None:
+    run = Run(pictured_tree())
+    around_goto(run, before=[image(ALICE_SMALL, SMALL), image(ALICE_BIG, BIG)])
+    run.collect("A")
+    assert {p.data for p in pictures_stored(run, "alice")} == {BIG}
+
+
+def test_authors_without_a_received_picture_are_stored_without_one() -> None:
+    run = Run(pictured_tree())
+    around_goto(run, before=[image(ALICE_SMALL, SMALL)])
+    run.collect("A")
+    assert pictures_stored(run, "bob") == []
+    assert all(i.author.profile_picture is None for i in run.stored if i.author.username == "bob")
+
+
+def test_nothing_is_stored_with_a_picture_when_no_image_arrives() -> None:
+    run = Run(pictured_tree())
+    result = run.collect("A")
+    assert all(i.author.profile_picture is None for i in run.stored)
+    assert result.summary.new == 5 and len(run.stored) == 5
+
+
+def test_a_picture_is_never_carried_over_to_the_next_url() -> None:
+    run = Run(pictured_tree())
+    around_goto(run, before=[image(ALICE_SMALL, SMALL)])
+    run.collect("A")
+    stored_before = len(run.stored)
+    run.page.on_goto = None
+    run.site.attach(run.page)
+    run.budget.start_url()
+    run.collect("A")
+    assert all(i.author.profile_picture is None for i in run.stored[stored_before:])
+
+
+def test_a_picture_that_arrives_after_the_last_page_is_still_stored() -> None:
+    run = Run(simple_tree_by_alice())
+    finish = run.expander._finish
+
+    def late(post_id):
+        run.page.emit("response", image(ALICE_SMALL, SMALL))  # after everything was ingested
+        return finish(post_id)
+
+    run.expander._finish = late
+    result = run.collect("A")
+    assert len(run.stored) == 5  # the four items, then one more carrying the picture
+    assert run.stored[-1].author.profile_picture.data == SMALL
+    assert all(i.author.profile_picture is None for i in run.stored[:4])
+    assert result.summary.new == 4
+
+
+def simple_tree_by_alice() -> FakeThreads:
+    site = FakeThreads().add("A", author="alice").add("B", "A").add("C", "A").add("D", "C")
+    site.pictures["alice"] = ALICE_SMALL
+    return site

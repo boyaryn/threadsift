@@ -1,11 +1,15 @@
 import json
 import re
+from collections import deque
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
+from urllib.parse import parse_qs, urlsplit
 
 from threadsift.collection.guard import BlockedError, check_response, is_graphql_url
 from threadsift.collection.monitor import EarlyWarning, Monitor
+from threadsift.domain import ProfilePicture
+from threadsift.images import image_size, pixel_count
 
 EMBEDDED_JSON = re.compile(
     r"<script[^>]*type=[\"']application/json[\"'][^>]*>(.*?)</script>", re.IGNORECASE | re.DOTALL
@@ -17,6 +21,40 @@ class Payload:
     url: str
     kind: str  # "graphql" or "embedded"
     data: Any
+
+
+# Image responses remembered per URL, so a picture that is loaded before or after the data
+# naming it can still be found. Only the response handle is kept, never the image.
+MAX_NOTED_IMAGES = 300
+
+
+def address_key(address: str) -> str:
+    """An image address without its query: the signature and the size variant live in the
+    query, while host and path stay the same for every size of one picture."""
+    parts = urlsplit(address)
+    return f"{parts.netloc.lower()}{parts.path}"
+
+
+class _NotedImage:
+    """A successful image response. Its body is read at most once, and only if asked for."""
+
+    def __init__(self, key: str, response: Any) -> None:
+        self.key = key
+        self.response = response
+        self.read = False
+        self.picture: ProfilePicture | None = None
+
+    def get(self) -> ProfilePicture | None:
+        if not self.read:
+            self.read = True
+            try:
+                data = bytes(self.response.body())
+            except Exception:
+                return None  # gone from the browser's record, or not readable
+            if data:
+                size = image_size(data)
+                self.picture = ProfilePicture(data, *(size or (None, None)))
+        return self.picture
 
 
 def extract_embedded_json(html: str) -> list[Any]:
@@ -85,10 +123,14 @@ class ResponseCapture:
         self._payloads: list[Payload] = []
         self._saved = 0
         self._pending: Exception | None = None
+        self._images: deque[_NotedImage] = deque(maxlen=MAX_NOTED_IMAGES)
+        self._image_log: list[dict] = []
         page.on("response", self._on_response)
 
     def begin_url(self, label: str = "url") -> None:
         self._payloads = []
+        self._images.clear()
+        self._image_log = []
         self._label = label
         self._saved = 0
         self._enabled = True
@@ -100,8 +142,27 @@ class ResponseCapture:
 
     def end_url(self) -> list[Payload]:
         self._enabled = False
+        self._write_image_log()
         payloads, self._payloads = self._payloads, []
         return payloads
+
+    def picture_for(self, addresses: tuple[str, ...]) -> ProfilePicture | None:
+        """The largest picture the browser received for these addresses, or None.
+
+        Matching ignores the query, so a larger size of the same picture counts. Only a
+        matching response's body is read, from the browser's own record of it: this sends
+        nothing to Threads and does not touch the page.
+        """
+        keys = {address_key(a) for a in addresses if a}
+        # A snapshot: reading a body waits on the browser, which delivers further response
+        # events meanwhile, and those add to self._images.
+        matching = [image for image in self._images if image.key in keys]
+        best: ProfilePicture | None = None
+        for image in matching:
+            picture = image.get()
+            if picture is not None and (best is None or pixel_count(picture.size) > pixel_count(best.size)):
+                best = picture
+        return best
 
     def raise_pending(self) -> None:
         if self._pending is not None:
@@ -129,6 +190,25 @@ class ResponseCapture:
             self._on_graphql(response, url)
         elif self._enabled and self._is_document(response):
             self._on_document(response, url)
+        elif self._enabled and self._is_image(response):
+            self._on_image(response, url)
+
+    def _on_image(self, response: Any, url: str) -> None:
+        if response.status != 200:
+            return
+        self._images.append(_NotedImage(address_key(url), response))
+        if self._save_dir is not None:
+            variant = (parse_qs(urlsplit(url).query).get("stp") or [None])[0]
+            self._image_log.append({"path": address_key(url), "variant": variant, "status": response.status})
+
+    def _write_image_log(self) -> None:
+        """With `save_dir`: which images the browser received for this URL (paths and size
+        variants only, no signatures and no image data), to check what a real run sees."""
+        if self._save_dir is None or not self._image_log:
+            return
+        folder = self._save_dir / self._label
+        folder.mkdir(parents=True, exist_ok=True)
+        (folder / "images.json").write_text(json.dumps(self._image_log, indent=1), encoding="utf-8")
 
     def _on_graphql(self, response: Any, url: str) -> None:
         status = response.status
@@ -166,6 +246,13 @@ class ResponseCapture:
     def _is_document(response: Any) -> bool:
         try:
             return response.request.resource_type == "document"
+        except Exception:
+            return False
+
+    @staticmethod
+    def _is_image(response: Any) -> bool:
+        try:
+            return response.request.resource_type == "image"
         except Exception:
             return False
 

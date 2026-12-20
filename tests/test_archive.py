@@ -5,13 +5,14 @@ import pytest
 from sqlalchemy import Engine, text
 
 from threadsift.archive.repository import ArchiveRepository
-from threadsift.domain import CollectedAuthor, CollectedItem, MediaRef, StoreOutcome
+from threadsift.domain import CollectedAuthor, CollectedItem, MediaRef, ProfilePicture, StoreOutcome
+from tests.pictures import picture
 
 T0 = datetime(2026, 10, 1, 12, 0, tzinfo=UTC)
 T1 = T0 + timedelta(days=1)
 
 SUN = CollectedAuthor(id="u1", username="sun_fan", display_name="Sun Fan", is_verified=False,
-                      profile_pic_url="https://pic/1.jpg")
+                      picture_addresses=("https://pic/1.jpg",))
 
 
 class Clock:
@@ -86,7 +87,84 @@ def test_missing_profile_fields_do_not_erase_known_ones(repo, clean_engine) -> N
     repo.store_item(post("p2", author=sparse))
     author = row(clean_engine, "SELECT * FROM authors")
     assert author["display_name"] == "Sun Fan"
-    assert author["profile_pic_url"] == "https://pic/1.jpg"
+
+
+# --- profile pictures ----------------------------------------------------
+
+def with_picture(data: bytes | None, width: int | None = None, height: int | None = None) -> CollectedAuthor:
+    return replace(SUN, profile_picture=None if data is None else ProfilePicture(data, width, height))
+
+
+def stored_picture(engine: Engine) -> bytes | None:
+    value = row(engine, "SELECT profile_picture FROM authors WHERE id = 'u1'")["profile_picture"]
+    return None if value is None else bytes(value)
+
+
+def test_the_first_picture_is_stored(repo, clean_engine) -> None:
+    small = picture(150, 150)
+    repo.store_item(post(author=with_picture(small, 150, 150)))
+    assert stored_picture(clean_engine) == small
+
+
+def test_an_author_without_a_picture_is_stored_without_one(repo, clean_engine) -> None:
+    repo.store_item(post())
+    assert stored_picture(clean_engine) is None
+
+
+def test_a_larger_picture_replaces_a_smaller_one(repo, clean_engine) -> None:
+    small, big = picture(150, 150), picture(320, 320)
+    repo.store_item(post("p1", author=with_picture(small, 150, 150)))
+    repo.store_item(post("p2", author=with_picture(big, 320, 320)))
+    assert stored_picture(clean_engine) == big
+
+
+def test_the_larger_picture_wins_whichever_arrives_first(repo, clean_engine) -> None:
+    small, big = picture(150, 150), picture(320, 320)
+    repo.store_item(post("p1", author=with_picture(big, 320, 320)))
+    repo.store_item(post("p2", author=with_picture(small, 150, 150)))
+    assert stored_picture(clean_engine) == big
+
+
+def test_an_equal_size_picture_does_not_replace_the_stored_one(repo, clean_engine) -> None:
+    first, second = picture(320, 320, b"first"), picture(320, 320, b"second")
+    repo.store_item(post("p1", author=with_picture(first, 320, 320)))
+    repo.store_item(post("p2", author=with_picture(second, 320, 320)))
+    assert stored_picture(clean_engine) == first
+
+
+def test_a_collection_without_a_picture_keeps_the_stored_one(repo, clean_engine) -> None:
+    big = picture(320, 320)
+    repo.store_item(post("p1", author=with_picture(big, 320, 320)))
+    repo.store_item(post("p2", author=with_picture(None)))
+    assert stored_picture(clean_engine) == big
+
+
+def test_a_picture_of_unknown_size_fills_an_empty_value_but_never_replaces(repo, clean_engine) -> None:
+    mystery, small = b"not an image header", picture(150, 150)
+    repo.store_item(post("p1", author=with_picture(mystery)))
+    assert stored_picture(clean_engine) == mystery
+    repo.store_item(post("p2", author=with_picture(small, 150, 150)))  # any known size beats an unknown one
+    assert stored_picture(clean_engine) == small
+    repo.store_item(post("p3", author=with_picture(mystery)))
+    assert stored_picture(clean_engine) == small
+
+
+def test_the_size_is_measured_from_the_image_when_it_was_not_given(repo, clean_engine) -> None:
+    small, big = picture(150, 150), picture(320, 320)
+    repo.store_item(post("p1", author=with_picture(small)))
+    repo.store_item(post("p2", author=with_picture(big)))
+    assert stored_picture(clean_engine) == big
+
+
+def test_an_oversized_or_empty_picture_is_ignored(repo, clean_engine) -> None:
+    repo.store_item(post("p1", author=with_picture(picture(150, 150) + b"\0" * (2 * 1024 * 1024))))
+    repo.store_item(post("p2", author=with_picture(b"")))
+    assert stored_picture(clean_engine) is None
+
+
+def test_the_author_record_has_no_address_column(repo, clean_engine) -> None:
+    repo.store_item(post())
+    assert "profile_pic_url" not in row(clean_engine, "SELECT * FROM authors")
 
 
 # --- 4.3 posts -----------------------------------------------------------

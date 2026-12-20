@@ -243,14 +243,24 @@ class FakeRequest:
 class FakeNetResponse:
     def __init__(self, url: str, status: int = 200, body=None, broken_json: bool = False,
                  html: str | None = None, headers: dict | None = None, request_headers: dict | None = None,
-                 post_data: str | None = None, raw: bytes = b"") -> None:
+                 post_data: str | None = None, raw: bytes = b"", resource_type: str | None = None,
+                 body_error: Exception | None = None) -> None:
         self.url, self.status, self._body, self._broken = url, status, body, broken_json
         self._html = html
         self.headers = headers or {}
         self._raw = raw
-        self.request = FakeRequest("document" if html is not None else "fetch", request_headers, post_data)
+        self._body_error = body_error
+        self.body_reads = 0
+        self.during_body = None  # called while the body is being read, like events the real browser delivers
+        kind = resource_type or ("document" if html is not None else "fetch")
+        self.request = FakeRequest(kind, request_headers, post_data)
 
     def body(self) -> bytes:
+        self.body_reads += 1
+        if self.during_body is not None:
+            self.during_body()
+        if self._body_error is not None:
+            raise self._body_error
         return self._raw
 
     def json(self):

@@ -35,7 +35,7 @@ ENUMS = {
 COLUMNS = {
     "traits": {"id", "name", "description", "is_active", "created_at"},
     "authors": {
-        "id", "username", "display_name", "is_verified", "profile_pic_url",
+        "id", "username", "display_name", "is_verified", "profile_picture",
         "type", "first_seen_at", "last_seen_at",
     },
     "author_trait_status": {"author_id", "trait_id", "status", "updated_at"},
@@ -192,3 +192,39 @@ def test_upgrade_then_downgrade_leaves_empty_schema(empty_database_url: str) -> 
     assert tables <= {"alembic_version"}
     assert types == []
     assert views == []
+
+
+def view_columns(engine: Engine, view: str) -> list[str]:
+    with engine.connect() as connection:
+        return list(connection.execute(text(
+            "SELECT column_name FROM information_schema.columns "
+            "WHERE table_schema = 'public' AND table_name = :v ORDER BY ordinal_position"), {"v": view}).scalars())
+
+
+def test_picture_migration_goes_down_and_up_again_without_losing_other_data(empty_database_url: str) -> None:
+    db.upgrade(empty_database_url)
+    engine = db.make_engine(empty_database_url)
+    try:
+        with engine.begin() as connection:
+            connection.execute(text(
+                "INSERT INTO authors (id, username, display_name, profile_picture) "
+                "VALUES ('1', 'sun_fan', 'Sun Fan', :pic)"), {"pic": b"\xff\xd8picture"})
+        assert view_columns(engine, "review_queue")[-9:] == [
+            "root_text", "parent_text", "text", "username", "display_name", "profile_picture",
+            "is_evidence", "is_lead", "author_type"]
+
+        db.downgrade(empty_database_url, "0002")
+        with engine.connect() as connection:
+            row = connection.execute(text("SELECT username, display_name, profile_pic_url FROM authors")).one()
+        assert tuple(row) == ("sun_fan", "Sun Fan", None)  # the picture goes with its column
+        assert "profile_picture" not in view_columns(engine, "review_items")
+        assert view_columns(engine, "review_items")[-2:] == ["author_status", "author_type"]
+
+        db.upgrade(empty_database_url)
+        with engine.connect() as connection:
+            row = connection.execute(text("SELECT username, profile_picture FROM review_items LIMIT 1")).first()
+            assert connection.execute(text("SELECT count(*) FROM authors")).scalar() == 1
+        assert row is None  # no posts, so no items; the view works again
+        assert "profile_pic_url" not in COLUMNS["authors"]
+    finally:
+        engine.dispose()
