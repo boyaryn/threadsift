@@ -19,7 +19,8 @@ from threadsift.intake.queue import UrlQueue
 from threadsift.review.traits import set_active_trait
 
 from tests.fake_threads import FakeThreads
-from tests.fakes import FakePage, FakePlaywrightFactory, Timeline
+from tests.fakes import FakeNetResponse, FakePage, FakePlaywrightFactory, Timeline
+from tests.pictures import picture
 
 
 class Pipeline:
@@ -278,3 +279,36 @@ def test_a_url_whose_last_collection_was_partial_is_collected_in_full_again(clea
     site.visits.clear()
     assert full.run().done == 1
     assert sorted(site.visits) == ["A", "B", "C", "D"]  # the count had not changed, yet everything was opened
+
+
+def test_a_picture_the_page_already_loads_ends_up_in_the_author_record_and_the_queue(clean_engine, tmp_path) -> None:
+    site = (FakeThreads().add("A", author="alice").add("B", "A", author="bob").add("C", "A", author="alice"))
+    small_url = "https://cdn.invalid/v/alice_n.jpg?stp=dst-jpg_s150x150_tt6&oh=1"
+    big_url = "https://cdn.invalid/v/alice_n.jpg?stp=dst-jpg_s320x320_tt6&oh=2"
+    site.pictures["alice"] = small_url
+    pipeline = Pipeline(clean_engine, tmp_path, site)
+    set_active_trait(clean_engine, "pro-renewables", "positive attitude towards renewable energy")
+    serve = pipeline.page.on_goto
+
+    def goto(url: str) -> None:
+        serve(url)
+        if "/post/A" in url:  # the browser loads both sizes while rendering the page
+            for address, size in ((small_url, 150), (big_url, 320)):
+                pipeline.page.emit("response", FakeNetResponse(
+                    address, 200, raw=picture(size, size), resource_type="image"))
+
+    pipeline.page.on_goto = goto
+    pipeline.import_urls("A")
+    assert pipeline.run().end_reason == "completed"
+
+    authors = {r["username"]: r for r in pipeline.rows("SELECT username, profile_picture FROM authors")}
+    assert bytes(authors["alice"]["profile_picture"]) == picture(320, 320)  # the larger size
+    assert authors["bob"]["profile_picture"] is None
+
+    queue = {r["username"]: r for r in pipeline.rows("SELECT username, display_name, profile_picture FROM review_queue")}
+    assert bytes(queue["alice"]["profile_picture"]) == picture(320, 320)
+    assert queue["alice"]["display_name"] == "alice" and queue["bob"]["profile_picture"] is None
+
+    # No request was made for a picture: the only navigations are to posts and the home feed.
+    visited = [call[1] for call in pipeline.page.calls if call[0] == "goto"]
+    assert visited and all("cdn.invalid" not in url and "threads.com" in url for url in visited)

@@ -165,7 +165,10 @@ def test_author_fields() -> None:
     target = extract(load("post-with-replies"), target_code("post-with-replies")).target
     assert target.author.username.startswith("user_")
     assert target.author.id.startswith("9")
-    assert target.author.display_name and target.author.profile_pic_url.startswith("https://example.invalid/")
+    assert target.author.display_name
+    assert target.author.picture_addresses
+    assert all(a.startswith("https://example.invalid/") for a in target.author.picture_addresses)
+    assert target.author.profile_picture is None  # the extractor reads data, never images
     assert target.url == f"https://www.threads.com/@{target.author.username}/post/{target.code}"
     assert target.like_count and target.published_at is not None and target.published_at.tzinfo is not None
 
@@ -270,3 +273,25 @@ def test_a_post_reports_its_total_replies_not_just_the_direct_ones() -> None:
     result = extract(load("direct-replies-paging"), target_code("direct-replies-paging"))
     direct = [i for i in result.items if i.parent_id == result.target.id]
     assert result.target.reply_count > len(direct)
+
+
+def post_by(user: dict) -> dict:
+    return {"pk": "1", "code": "ABC", "caption": {"text": "hi"}, "user": {"pk": "9", "username": "u", **user}}
+
+
+def test_every_picture_address_of_an_author_is_kept_once_in_order() -> None:
+    small = "https://cdn.invalid/p/1_n.jpg?stp=dst-jpg_s150x150"
+    big = "https://cdn.invalid/p/1_n.jpg?stp=dst-jpg_s320x320"
+    user = {
+        "profile_pic_url": small,
+        "hd_profile_pic_url_info": {"url": big, "width": 320, "height": 320},
+        "hd_profile_pic_versions": [{"url": big}, {"url": small}, {"width": 1}, "junk", {"url": ""}],
+    }
+    author = extract([post_by(user)], "ABC").target.author
+    assert author.picture_addresses == (small, big)
+
+
+@pytest.mark.parametrize("user", [{}, {"profile_pic_url": None}, {"profile_pic_url": ""},
+                                   {"hd_profile_pic_versions": "nope", "hd_profile_pic_url_info": []}])
+def test_an_author_without_a_picture_address_has_none(user: dict) -> None:
+    assert extract([post_by(user)], "ABC").target.author.picture_addresses == ()

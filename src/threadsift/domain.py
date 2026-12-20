@@ -10,12 +10,29 @@ class MediaRef:
 
 
 @dataclass(frozen=True)
+class ProfilePicture:
+    """An author's picture as received: the image itself and its measured size, if known."""
+
+    data: bytes
+    width: int | None = None
+    height: int | None = None
+
+    @property
+    def size(self) -> tuple[int, int] | None:
+        return (self.width, self.height) if self.width and self.height else None
+
+
+@dataclass(frozen=True)
 class CollectedAuthor:
+    """`picture_addresses` are the addresses Threads gave for the author's picture. They
+    only tell which received image belongs to the author and are never stored: they expire."""
+
     id: str
     username: str
     display_name: str | None = None
     is_verified: bool = False
-    profile_pic_url: str | None = None
+    picture_addresses: tuple[str, ...] = ()
+    profile_picture: ProfilePicture | None = None
 
 
 @dataclass(frozen=True)

@@ -3,12 +3,13 @@ from pathlib import Path
 
 import pytest
 
-from threadsift.collection.capture import ResponseCapture, extract_embedded_json
+from threadsift.collection.capture import MAX_NOTED_IMAGES, ResponseCapture, address_key, extract_embedded_json
 from threadsift.collection.guard import BlockedError
 from threadsift.collection.monitor import EarlyWarning, Monitor
 from threadsift.config import EarlyWarningConfig
 
 from tests.fakes import FakeNetResponse, FakePage, Timeline
+from tests.pictures import picture
 
 GRAPHQL = "https://www.threads.com/api/graphql"
 POST_URL = "https://www.threads.com/@someone/post/ABC123"
@@ -175,3 +176,189 @@ def test_error_statuses_still_count_when_unreadable_replies_surround_them() -> N
         page.emit("response", FakeNetResponse(GRAPHQL, status, {"data": 1} if status == 200 else None))
     with pytest.raises(EarlyWarning, match="failing_responses"):
         capture.raise_pending()
+
+
+# --- profile pictures: images the browser already received -----------------
+
+CDN = "https://cdn.invalid/v/t51/656_17950_n.jpg"
+SMALL_URL = f"{CDN}?stp=dst-jpg_s150x150_tt6&oh=00_AAA&oe=6B2E09A1"
+BIG_URL = f"{CDN}?stp=dst-jpg_s320x320_tt6&oh=00_BBB&oe=6B2E09A1"
+OTHER_URL = "https://cdn.invalid/v/t51/999_other_n.jpg?stp=dst-jpg_s150x150_tt6"
+
+
+def image(url: str, data: bytes = b"", status: int = 200, **kwargs) -> FakeNetResponse:
+    return FakeNetResponse(url, status, raw=data, resource_type="image", **kwargs)
+
+
+def test_the_address_key_ignores_the_query_and_the_case_of_the_host() -> None:
+    assert address_key(SMALL_URL) == address_key(BIG_URL) == "cdn.invalid/v/t51/656_17950_n.jpg"
+    assert address_key("https://CDN.invalid/v/t51/656_17950_n.jpg") == address_key(SMALL_URL)
+    assert address_key(OTHER_URL) != address_key(SMALL_URL)
+
+
+def test_a_picture_is_found_by_host_and_path_even_when_the_query_differs() -> None:
+    page, capture = make()
+    capture.begin_url()
+    small = picture(150, 150)
+    page.emit("response", image(SMALL_URL, small))
+    found = capture.picture_for((BIG_URL,))  # the data named only the other size
+    assert found is not None and found.data == small and found.size == (150, 150)
+
+
+def test_the_larger_of_two_sizes_is_returned() -> None:
+    page, capture = make()
+    capture.begin_url()
+    big = picture(320, 320)
+    page.emit("response", image(SMALL_URL, picture(150, 150)))
+    page.emit("response", image(BIG_URL, big))
+    assert capture.picture_for((SMALL_URL,)).data == big
+    page, capture = make()
+    capture.begin_url()
+    page.emit("response", image(BIG_URL, big))
+    page.emit("response", image(SMALL_URL, picture(150, 150)))  # order does not matter
+    assert capture.picture_for((SMALL_URL,)).data == big
+
+
+def test_an_image_that_matches_no_address_is_never_read() -> None:
+    page, capture = make()
+    capture.begin_url()
+    unrelated = image(OTHER_URL, picture(150, 150))
+    page.emit("response", unrelated)
+    assert capture.picture_for((SMALL_URL,)) is None
+    assert capture.picture_for(()) is None
+    assert unrelated.body_reads == 0
+
+
+def test_a_body_is_read_once_however_often_it_is_asked_for() -> None:
+    page, capture = make()
+    capture.begin_url()
+    response = image(SMALL_URL, picture(150, 150))
+    page.emit("response", response)
+    for _ in range(3):
+        capture.picture_for((SMALL_URL,))
+    assert response.body_reads == 1
+
+
+def test_a_body_that_cannot_be_read_is_skipped_without_error() -> None:
+    page, capture = make()
+    capture.begin_url()
+    broken = image(BIG_URL, body_error=RuntimeError("No resource with given identifier found"))
+    small = picture(150, 150)
+    page.emit("response", broken)
+    page.emit("response", image(SMALL_URL, small))
+    assert capture.picture_for((SMALL_URL,)).data == small
+    assert capture.picture_for((SMALL_URL,)).data == small
+    assert broken.body_reads == 1  # not retried
+
+
+def test_an_empty_body_is_no_picture() -> None:
+    page, capture = make()
+    capture.begin_url()
+    page.emit("response", image(SMALL_URL, b""))
+    assert capture.picture_for((SMALL_URL,)) is None
+
+
+def test_failed_and_non_image_responses_are_not_pictures() -> None:
+    page, capture = make()
+    capture.begin_url()
+    page.emit("response", image(SMALL_URL, picture(150, 150), status=404))
+    page.emit("response", FakeNetResponse(SMALL_URL, 200, raw=picture(150, 150), resource_type="fetch"))
+    page.emit("response", FakeNetResponse(SMALL_URL, 200, raw=picture(150, 150), resource_type="script"))
+    assert capture.picture_for((SMALL_URL,)) is None
+
+
+def test_a_picture_of_unknown_format_is_returned_without_a_size() -> None:
+    page, capture = make()
+    capture.begin_url()
+    page.emit("response", image(SMALL_URL, b"mystery bytes"))
+    found = capture.picture_for((SMALL_URL,))
+    assert found.data == b"mystery bytes" and found.size is None
+
+
+def test_only_the_latest_images_are_remembered() -> None:
+    page, capture = make()
+    capture.begin_url()
+    first = image(SMALL_URL, picture(150, 150))
+    page.emit("response", first)
+    for n in range(MAX_NOTED_IMAGES):
+        page.emit("response", image(f"https://cdn.invalid/other/{n}.jpg", picture(10, 10)))
+    assert capture.picture_for((SMALL_URL,)) is None  # the oldest was dropped
+    assert capture.picture_for((f"https://cdn.invalid/other/{MAX_NOTED_IMAGES - 1}.jpg",)) is not None
+
+
+def test_images_are_forgotten_between_urls_and_ignored_outside_one() -> None:
+    page, capture = make()
+    page.emit("response", image(SMALL_URL, picture(150, 150)))  # the home-feed warm-up
+    capture.begin_url()
+    assert capture.picture_for((SMALL_URL,)) is None
+    page.emit("response", image(SMALL_URL, picture(150, 150)))
+    assert capture.picture_for((SMALL_URL,)) is not None
+    capture.end_url()
+    capture.begin_url()
+    assert capture.picture_for((SMALL_URL,)) is None
+
+
+def test_noting_and_reading_images_does_nothing_to_the_page() -> None:
+    page, capture = make()
+    capture.begin_url()
+    page.emit("response", image(SMALL_URL, picture(150, 150)))
+    capture.picture_for((SMALL_URL,))
+    capture.drain()
+    capture.end_url()
+    assert page.calls == []  # no navigation, scroll, click or script
+    assert list(page.listeners) == ["response"]  # one listener, nothing routed or blocked
+    assert not hasattr(page, "route") and not hasattr(page, "request")
+
+
+def test_the_image_log_lists_paths_and_size_variants_only(tmp_path: Path) -> None:
+    page, capture = make(tmp_path)
+    capture.begin_url("ABC")
+    page.emit("response", image(SMALL_URL, picture(150, 150)))
+    page.emit("response", image(BIG_URL, picture(320, 320)))
+    page.emit("response", image("https://cdn.invalid/plain.png", b"x"))
+    page.emit("response", image(OTHER_URL, b"x", status=404))
+    capture.end_url()
+    log = json.loads((tmp_path / "ABC" / "images.json").read_text())
+    assert log == [
+        {"path": "cdn.invalid/v/t51/656_17950_n.jpg", "variant": "dst-jpg_s150x150_tt6", "status": 200},
+        {"path": "cdn.invalid/v/t51/656_17950_n.jpg", "variant": "dst-jpg_s320x320_tt6", "status": 200},
+        {"path": "cdn.invalid/plain.png", "variant": None, "status": 200},
+    ]
+    text = (tmp_path / "ABC" / "images.json").read_text()
+    assert "oh=" not in text and "oe=" not in text and "?" not in text
+
+
+def test_no_image_log_without_a_save_dir_or_without_images(tmp_path: Path) -> None:
+    page, capture = make()
+    capture.begin_url("ABC")
+    page.emit("response", image(SMALL_URL, picture(150, 150)))
+    capture.end_url()
+    page, capture = make(tmp_path)
+    capture.begin_url("ABC")
+    capture.end_url()
+    assert not (tmp_path / "ABC" / "images.json").exists()
+
+
+def test_images_that_arrive_while_a_body_is_being_read_do_not_break_the_lookup() -> None:
+    """The real browser delivers other response events while a body is read (it waits on the
+    browser), so the list of noted images grows in the middle of the lookup."""
+    page, capture = make()
+    capture.begin_url()
+    first = image(SMALL_URL, picture(150, 150))
+    first.during_body = lambda: page.emit("response", image(OTHER_URL, picture(10, 10)))
+    page.emit("response", first)
+    page.emit("response", image(BIG_URL, picture(320, 320)))
+    found = capture.picture_for((SMALL_URL,))
+    assert found.size == (320, 320)
+    assert capture.picture_for((OTHER_URL,)).size == (10, 10)  # the late arrival was noted
+
+
+def test_a_full_list_of_images_that_drops_its_oldest_while_a_body_is_read_does_not_break_the_lookup() -> None:
+    page, capture = make()
+    capture.begin_url()
+    for n in range(MAX_NOTED_IMAGES - 1):
+        page.emit("response", image(f"https://cdn.invalid/o/{n}.jpg", picture(10, 10)))
+    first = image(SMALL_URL, picture(150, 150))
+    first.during_body = lambda: [page.emit("response", image(f"https://cdn.invalid/late/{n}.jpg", b"x")) for n in range(5)]
+    page.emit("response", first)
+    assert capture.picture_for((SMALL_URL,)).size == (150, 150)

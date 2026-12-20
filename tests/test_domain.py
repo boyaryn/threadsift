@@ -6,6 +6,7 @@ from threadsift.domain import (
     CollectedAuthor,
     CollectedItem,
     MediaRef,
+    ProfilePicture,
     StoreOutcome,
     StoreSummary,
 )
@@ -55,3 +56,13 @@ def test_store_summary_counts_outcomes() -> None:
     for outcome in (StoreOutcome.NEW, StoreOutcome.NEW, StoreOutcome.UPDATED, StoreOutcome.UNCHANGED):
         summary.add(outcome)
     assert (summary.new, summary.updated, summary.unchanged) == (2, 1, 1)
+
+
+def test_an_author_needs_no_picture_data() -> None:
+    assert AUTHOR.picture_addresses == () and AUTHOR.profile_picture is None
+
+
+def test_a_picture_knows_its_size_only_when_both_sides_are_known() -> None:
+    assert ProfilePicture(b"x", 320, 150).size == (320, 150)
+    assert ProfilePicture(b"x").size is None
+    assert ProfilePicture(b"x", 320, None).size is None

@@ -180,6 +180,24 @@ def _published(post: dict) -> datetime | None:
     return datetime.fromtimestamp(taken_at, UTC) if isinstance(taken_at, (int, float)) else None
 
 
+def _picture_addresses(user: dict) -> tuple[str, ...]:
+    """Every address Threads gives for a user's profile picture: the ordinary one and any
+    larger variants (names of the larger ones are not confirmed against real payloads,
+    so all the usual places are read and missing ones are simply skipped)."""
+    found: list[Any] = [user.get("profile_pic_url")]
+    info = user.get("hd_profile_pic_url_info")
+    if isinstance(info, dict):
+        found.append(info.get("url"))
+    versions = user.get("hd_profile_pic_versions")
+    if isinstance(versions, list):
+        found.extend(v.get("url") for v in versions if isinstance(v, dict))
+    addresses: list[str] = []
+    for address in found:
+        if isinstance(address, str) and address and address not in addresses:
+            addresses.append(address)
+    return tuple(addresses)
+
+
 def _item(post: dict, collector: _Collector) -> CollectedItem:
     pk = str(post["pk"])
     user = post["user"]
@@ -195,7 +213,7 @@ def _item(post: dict, collector: _Collector) -> CollectedItem:
             username=user["username"],
             display_name=user.get("full_name") or None,
             is_verified=bool(user.get("is_verified")),
-            profile_pic_url=user.get("profile_pic_url") or None,
+            picture_addresses=_picture_addresses(user),
         ),
         text=_text(post),
         parent_id=parent,

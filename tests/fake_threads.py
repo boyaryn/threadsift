@@ -57,6 +57,7 @@ class FakeThreads:
         self._current: str | None = None
         self._last_tick: float | None = None
         self.scrolling_loads_nothing = False
+        self.pictures: dict[str, str] = {}  # author -> the address of their profile picture
 
     # --- building the tree -------------------------------------------------
     def add(self, code: str, parent: str | None = None, text: str | None = None,
@@ -93,6 +94,8 @@ class FakeThreads:
         post.update(pk=self.pk(code), id=f"{self.pk(code)}_{user_pk}", code=code,
                     caption={"text": node["text"], "pk": "1"}, taken_at=1793340044 + self.order.index(code))
         post["user"].update(pk=user_pk, id=user_pk, username=node["author"], full_name=node["author"])
+        if node["author"] in self.pictures:
+            post["user"]["profile_pic_url"] = self.pictures[node["author"]]
         info = post["text_post_app_info"]
         info["is_reply"] = node["parent"] is not None
         # On Threads a reply's count covers its direct replies, and a top-level post's count its whole thread.
