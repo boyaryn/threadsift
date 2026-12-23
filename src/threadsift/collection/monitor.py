@@ -18,9 +18,15 @@ class Signal:
 class EarlyWarning(Exception):
     """Signs of quiet throttling passed their thresholds. The run must stop at once."""
 
-    def __init__(self, signals: list[Signal], failed_responses: list[dict] | None = None) -> None:
+    def __init__(
+        self,
+        signals: list[Signal],
+        failed_responses: list[dict] | None = None,
+        empty_reveals: list[dict] | None = None,
+    ) -> None:
         self.signals = signals
         self.failed_responses = failed_responses or []
+        self.empty_reveals = empty_reveals or []
         super().__init__("early warning: " + "; ".join(s.describe() for s in signals))
 
     def details(self) -> dict:
@@ -31,6 +37,8 @@ class EarlyWarning(Exception):
         }
         if self.failed_responses:  # which responses failed, and how, so the cause can be judged
             details["failed_responses"] = self.failed_responses
+        if self.empty_reveals:  # what each reveal in the streak was, and what came back
+            details["empty_reveals"] = self.empty_reveals
         return details
 
 
@@ -41,26 +49,31 @@ class Monitor:
     def __init__(self, config: EarlyWarningConfig) -> None:
         self._config = config
         self._empty_reveals = 0
+        self._empty_notes: deque[dict | None] = deque(maxlen=config.empty_reveals)  # the current streak
         self._responses: deque[bool] = deque(maxlen=config.failure_window)
         self._notes: deque[dict | None] = deque(maxlen=config.failure_window)  # what was wrong with each failure
         self._load_times: list[float] = []
 
-    def record_reveal(self, new_items: int, more_expected: bool) -> None:
+    def record_reveal(self, new_items: int, more_expected: bool, note: dict | None = None) -> None:
         """A reveal action (scroll, "view more replies", ...) finished.
 
         It counts toward the empty streak only if it loaded nothing although the
         known reply counts say more replies exist. Loading at least one item
-        resets the streak.
+        resets the streak. `note` says what the reveal was (kept for the warning's
+        details, so a stop can be told apart from a page that simply had nothing).
         """
         if new_items > 0:
             self._empty_reveals = 0
+            self._empty_notes.clear()
             return
         if not more_expected:
             return
         self._empty_reveals += 1
+        self._empty_notes.append(note)
         if self._empty_reveals >= self._config.empty_reveals:
             raise EarlyWarning(
-                [Signal("empty_reveals", self._empty_reveals, self._config.empty_reveals)]
+                [Signal("empty_reveals", self._empty_reveals, self._config.empty_reveals)],
+                empty_reveals=[n for n in self._empty_notes if n],
             )
 
     def record_response(self, ok: bool, note: dict | None = None) -> None:

@@ -119,6 +119,46 @@ def test_scrolling_continues_while_the_new_replies_have_not_been_found() -> None
     assert site.scrolled["A"] == 3  # loaded page by page until it appeared
 
 
+def test_scrolling_the_post_after_opening_a_branch_happens_on_the_posts_own_page() -> None:
+    # A changed branch is opened first, so the browser is on that branch's page. The new
+    # direct reply is on a later page of A's replies: scrolling must happen on A's page,
+    # not on the branch's, where it loads nothing and looks like throttling.
+    site = FakeThreads(page_size=2).add("A")
+    for top in "BC":
+        site.add(top, "A")
+        site.add(f"{top}1", top).add(f"{top}2", top)
+    for n in range(4):
+        site.add(f"R{n}", "A")
+    baseline = baseline_after_full_collection(site)
+    site.add("C3", "C")  # C's count changes: opened first
+    site.add("N", "A")  # a new direct reply, on a page of A's replies that is not loaded yet
+    run, result = refresh(site, baseline)  # a monitor is watching, as in a real run
+    assert result.state == "done" and result.reason is None
+    assert {"C3", "N"} <= run.codes
+    assert site.visits[:2] == ["A", "C"] and site.visits[2] == "A"  # back to A before scrolling it
+    assert site.scrolled["A"] > 0  # A's replies were paged on A's own page
+
+
+def test_scrolling_on_after_a_branch_found_on_a_later_page_is_not_mistaken_for_throttling() -> None:
+    # Scroll until a changed branch shows up, open it, then go back to scrolling A. The page
+    # opened again serves the replies already collected before it reaches new ones, and that
+    # must not count as reveals that load nothing.
+    site = FakeThreads(page_size=2).add("A")
+    for n in range(14):
+        site.add(f"R{n}", "A")
+    baseline = baseline_after_full_collection(site)
+    site.add("R11x", "R11").add("R11y", "R11")  # R11 is on a late page; its count changes
+    site.add("N", "A")  # and a new direct reply after the last page
+    site.visits.clear()
+    site.scrolled.clear()
+    run = Run(site)  # a monitor is watching, as in a real run
+    run.page.at_bottom = lambda: True  # a short page: the end is in view whenever a batch has arrived
+    result = run.expander.collect(site.url("A"), "A", baseline)
+    assert result.state == "done" and result.reason is None
+    assert {"R11x", "R11y", "N"} <= run.codes
+    assert site.visits.count("A") == 2 and "R11" in site.visits
+
+
 def test_an_unchanged_branch_is_only_opened_after_the_changed_ones_are_exhausted() -> None:
     site = branching_site()
     baseline = baseline_after_full_collection(site)

@@ -231,6 +231,28 @@ def _failed_response_lines(failed: list[dict] | None) -> list[str]:
     return lines
 
 
+def _empty_reveal_lines(reveals: list[dict] | None) -> list[str]:
+    """One line per reveal in the streak that ended the run: what it was, on which post,
+    how many data responses arrived and how many of the counted replies were in view."""
+    if not reveals:
+        return []
+    lines = ["Reveals that loaded nothing:"]
+    for note in reveals:
+        where = f"{note.get('kind', 'reveal')} {note.get('post', '?')}"
+        if note.get("not_found"):
+            lines.append(f"  {where}: not found")
+            continue
+        parts = [f"data responses: {note.get('responses', '?')}"]
+        if note.get("reply_count") is not None:
+            parts.append(f"{note.get('replies_seen', '?')} of {note['reply_count']} replies in view")
+        if note.get("more_expected"):
+            parts.append("more pages announced")
+        if note.get("px_to_end") is not None:
+            parts.append(f"{note['px_to_end']} px to the end of the page")
+        lines.append(f"  {where}: " + ", ".join(parts))
+    return lines
+
+
 def describe(result: RunResult) -> str:
     lines = [f"Run {result.run_id} ended: {END_REASON_TEXT.get(result.end_reason, result.end_reason)}."]
     if result.stop_details:
@@ -243,6 +265,7 @@ def describe(result: RunResult) -> str:
             )
             lines.append(f"Signs seen: {signals}")
             lines.extend(_failed_response_lines(result.stop_details.get("failed_responses")))
+            lines.extend(_empty_reveal_lines(result.stop_details.get("empty_reveals")))
     if result.error:
         lines.append(f"Error: {result.error}")
     lines.append(

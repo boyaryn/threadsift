@@ -228,6 +228,15 @@ def _thread_of(target_pk: str, collector: _Collector) -> set[str]:
     return keep
 
 
+def post_ids(payloads: Iterable[Any]) -> set[str]:
+    """Ids of every post found in the captured payloads, whatever thread it is in. Quoted and
+    reposted posts are left out, as in extract()."""
+    collector = _Collector()
+    for payload in payloads:
+        collector.visit(getattr(payload, "data", payload))
+    return set(collector.posts)
+
+
 def extract(payloads: Iterable[Any], target_code: str) -> Extraction:
     """Items of the target post's thread found in the captured payloads.
 

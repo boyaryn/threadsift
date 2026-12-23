@@ -516,3 +516,27 @@ def test_an_early_warning_summary_lists_the_failed_responses_by_kind() -> None:
     assert "Responses that failed:" in text
     assert "2x HTTP 502, OpA (text/plain)" in text
     assert "1x HTTP 500, unknown operation (no content type)" in text
+
+
+def test_an_early_warning_summary_lists_the_reveals_that_loaded_nothing() -> None:
+    from threadsift.collection.runner import describe
+
+    result = RunResult(
+        run_id=4, started_at=datetime(2026, 12, 21, 12, 0, tzinfo=UTC), ended_at=datetime(2026, 12, 21, 12, 5, tzinfo=UTC),
+        end_reason="early_warning", actions_spent=11, pending=8,
+        stop_details={
+            "signals": [{"name": "empty_reveals", "value": 3, "threshold": 3}],
+            "empty_reveals": [
+                {"kind": "scroll", "post": "A", "responses": 0, "reply_count": 40, "replies_seen": 12,
+                 "more_expected": True, "px_to_end": 0},
+                {"kind": "reply page", "post": "B", "responses": 1, "reply_count": 2, "replies_seen": 0,
+                 "more_expected": False},
+                {"kind": "reply page", "post": "C", "not_found": True},
+            ],
+        },
+    )
+    text = describe(result)
+    assert "Reveals that loaded nothing:" in text
+    assert "  scroll A: data responses: 0, 12 of 40 replies in view, more pages announced, 0 px to the end of the page" in text
+    assert "  reply page B: data responses: 1, 0 of 2 replies in view" in text
+    assert "  reply page C: not found" in text
