@@ -54,6 +54,10 @@ When a top-level post whose previous collection ended done is collected again, t
 - **WHEN** a done URL is refreshed, the post's count went from 42 to 43, and the new reply is under a reply whose own count went from 2 to 3
 - **THEN** that reply's page is opened, the new reply is collected, no other reply page is opened and the URL is marked done
 
+#### Scenario: Scrolling the post after opening a branch
+- **WHEN** a done URL is refreshed, a changed reply's page has been opened, and more new replies must still be found by scrolling the post's own replies
+- **THEN** the post's own page is opened again (one page action) before any scrolling, so the scrolls load the post's replies and not the branch page's
+
 ### Requirement: Collect in full when skipping is not safe
 A URL whose previous collection was partial or failed, a URL that has never been collected, and a URL whose post is a reply SHALL be collected in full, as on a first collection.
 
@@ -139,6 +143,14 @@ The system SHALL watch for signs of quiet throttling during a run: reveals that 
 #### Scenario: Scrolling through loaded replies is not a warning
 - **WHEN** scrolls that have not yet reached the end of the page load nothing, because the replies are already loaded
 - **THEN** the run continues
+
+#### Scenario: Replies served again are not a warning
+- **WHEN** a post's page has been opened again and its scrolls first bring back replies that were already collected
+- **THEN** those scrolls do not count as reveals that load nothing and the run continues
+
+#### Scenario: The warning says what the empty reveals were
+- **WHEN** a run ends on empty reveals
+- **THEN** the stored details and the run summary list each reveal of the streak: what it was, which post, how many data responses arrived, how many of the counted replies were in view, and whether more pages were announced
 
 #### Scenario: Background replies that are not JSON are not failures
 - **WHEN** the page's background calls answer with status 200 but with bodies that are not a single JSON document

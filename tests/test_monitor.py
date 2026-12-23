@@ -52,6 +52,19 @@ def test_empty_reveals_when_nothing_more_is_expected_do_not_count() -> None:
         m.record_reveal(0, more_expected=False)
 
 
+def test_the_warning_lists_what_each_empty_reveal_of_the_streak_was() -> None:
+    m = monitor()
+    m.record_reveal(0, True, {"kind": "scroll", "post": "OLD"})
+    m.record_reveal(2, True)  # loads something: the earlier note is no longer part of the streak
+    m.record_reveal(0, True, {"kind": "scroll", "post": "A"})
+    m.record_reveal(0, True)  # no note given: counted, but nothing to list
+    with pytest.raises(EarlyWarning) as warning:
+        m.record_reveal(0, True, {"kind": "reply page", "post": "B"})
+    assert warning.value.details()["empty_reveals"] == [
+        {"kind": "scroll", "post": "A"}, {"kind": "reply page", "post": "B"},
+    ]
+
+
 def test_the_streak_keeps_counting_across_urls() -> None:
     m = monitor()
     m.record_reveal(0, True)

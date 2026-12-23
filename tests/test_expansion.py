@@ -209,6 +209,18 @@ def test_three_empty_reveals_in_a_row_raise_an_early_warning_and_keep_the_data()
     assert run.codes == {"A", "H0", "H1", "H2"}  # stored before the stop
 
 
+def test_an_early_warning_on_opened_reply_pages_says_which_pages_and_what_they_showed() -> None:
+    site = FakeThreads().add("A")
+    for n in range(3):
+        site.add(f"H{n}", "A", hidden_replies=1)
+    run = Run(site)
+    with pytest.raises(EarlyWarning) as warning:
+        run.collect("A")
+    reveals = warning.value.details()["empty_reveals"]
+    assert [(r["kind"], r["post"]) for r in reveals] == [("reply page", f"H{n}") for n in range(3)]
+    assert all(r["reply_count"] == 1 and r["replies_seen"] == 0 for r in reveals)
+
+
 def test_normal_gaps_do_not_raise_a_warning() -> None:
     site = FakeThreads().add("A")
     site.add("H0", "A", hidden_replies=1)
@@ -421,6 +433,20 @@ def test_the_early_warning_still_fires_when_the_bottom_is_reached_and_nothing_lo
     with pytest.raises(EarlyWarning, match="empty_reveals"):
         run.collect("A")
     assert run.budget.url_spent == 1 + 5 + 2
+
+
+def test_an_early_warning_on_scrolling_says_whether_any_data_came_back() -> None:
+    site = many_replies(20, page_size=5, gestures=5)
+    site.scrolling_loads_nothing = True
+    run = Run(site)
+    with pytest.raises(EarlyWarning) as warning:
+        run.collect("A")
+    reveals = warning.value.details()["empty_reveals"]
+    assert len(reveals) == 3
+    assert all(r["kind"] == "scroll" and r["post"] == "A" for r in reveals)
+    assert all(r["responses"] == 0 and r["more_expected"] for r in reveals)  # the app asked for nothing
+    assert all(r["reply_count"] == 20 and r["replies_seen"] == 5 for r in reveals)
+    assert all("px_to_end" in r for r in reveals)
 
 
 def test_paging_stops_by_the_action_budget_and_keeps_what_loaded() -> None:

@@ -18,7 +18,7 @@ from dataclasses import dataclass, field, replace
 from threadsift.collection.browser import PageDriver
 from threadsift.collection.budget import BudgetExhausted
 from threadsift.collection.capture import Payload, ResponseCapture
-from threadsift.collection.extract import Extraction, ExtractionError, extract
+from threadsift.collection.extract import Extraction, ExtractionError, extract, post_ids
 from threadsift.collection.monitor import Monitor
 from threadsift.config import LimitsConfig
 from threadsift.domain import (
@@ -88,6 +88,7 @@ class Expander:
         self._depth_cut = False
         self._stop: str | None = None
         self._start_id: str | None = None
+        self._on: str | None = None  # id of the post whose own page the browser is showing
         self._pages = 0
         self.scroll_log = []
         self._capture.begin_url(code)
@@ -131,6 +132,7 @@ class Expander:
 
     def _open(self, url: str, code: str, payloads: list[Payload]) -> Extraction:
         """Navigate to a post's page and ingest what it carries."""
+        self._on = None
         navigation = self._driver.goto(url)
         self._pages += 1
         self._capture.raise_pending()
@@ -141,6 +143,7 @@ class Expander:
         if self._start_id is None:
             self._start_id = extraction.target.id
         self._ingest(extraction)
+        self._on = extraction.target.id
         return extraction
 
     def _visit(self, item: CollectedItem) -> None:
@@ -151,10 +154,11 @@ class Expander:
             extraction = self._open(item.url, item.code, payloads)
         except NotFound:
             self._visited.add(item.id)  # deleted since we saw it
-            self._reveal(0)
+            self._reveal(0, {"kind": "reply page", "post": item.code, "not_found": True})
             return
         self._visited.add(item.id)
-        self._reveal(len(self._items) - known)
+        gained = len(self._items) - known
+        self._reveal(gained, None if gained else self._reveal_note("reply page", item, payloads))
         self._page_through(extraction.target, item.code, payloads, until=self._enough)
 
     def _growth_since_baseline(self, post: CollectedItem) -> int | None:
@@ -177,6 +181,8 @@ class Expander:
             if page is not None and self._changed(page):
                 self._visit(page)
             elif scrolling and self._more.get(start.id):
+                if not self._show(start, code, payloads):
+                    return
                 self._page_through(start, code, payloads, until=self._found_something_to_open)
                 if self._more.get(start.id) and not self._found_something_to_open():
                     scrolling = False  # it gave up (replies stopped loading, or the reply cap)
@@ -184,6 +190,20 @@ class Expander:
                 self._visit(page)
             else:
                 return
+
+    def _show(self, post: CollectedItem, code: str, payloads: list[Payload]) -> bool:
+        """Make the browser show the post's own page, which is where its replies are paged
+        by scrolling. After a branch was opened it shows that branch's page instead, where
+        scrolling loads nothing of the post's replies. Opening the post's page again is one
+        counted, paced navigation. False if the post is gone."""
+        if self._on == post.id:
+            return True
+        try:
+            self._open(post.url, code, payloads)
+        except NotFound:
+            self._stop = "not found"
+            return False
+        return True
 
     def _changed(self, item: CollectedItem) -> bool:
         """The item is new, or its reply count differs from the one stored before."""
@@ -226,32 +246,55 @@ class Expander:
             before = self._driver.remaining_px()
             self._driver.scroll_screen()
             self._capture.raise_pending()
-            payloads.extend(self._capture.drain())
+            arrived = self._capture.drain()
+            payloads.extend(arrived)
             self._ingest(extract(payloads, code))
             gained = len(self._items) - known
+            # A page that was opened again serves the replies already collected first: the
+            # app is working, it just has nothing new for this scroll yet.
+            serving_known = not gained and bool(post_ids(arrived) & self._items.keys())
             since_batch += 1
+            after = self._driver.remaining_px()
             # What the live check needs: scrolls per batch, and how far from the end of
             # the page a batch arrives.
             self.scroll_log.append({
                 "post": code, "scroll_in_batch": since_batch, "new_items": gained,
-                "px_to_end_before": before, "px_to_end_after": self._driver.remaining_px(),
+                "px_to_end_before": before, "px_to_end_after": after,
             })
             if gained:
                 empty = 0
                 since_batch = 0
                 self._reveal(gained)
+            elif serving_known:
+                empty = 0
             elif self._driver.at_bottom():
                 empty += 1
-                self._reveal(0)
+                note = self._reveal_note("scroll", owner, arrived)
+                note["px_to_end"] = after
+                self._reveal(0, note)
                 if empty >= MAX_EMPTY_SCROLLS:
                     self._stop = "cap: replies stopped loading"
                     return
 
     # --- bookkeeping -----------------------------------------------------------
 
-    def _reveal(self, new_items: int) -> None:
+    def _reveal(self, new_items: int, note: dict | None = None) -> None:
         if self._monitor is not None:
-            self._monitor.record_reveal(new_items, more_expected=True)
+            self._monitor.record_reveal(new_items, more_expected=True, note=note)
+
+    def _reveal_note(self, kind: str, owner: CollectedItem, arrived: list[Payload]) -> dict:
+        """What an empty reveal was, for the early warning's details: which post, how many
+        data responses came back (none means the app asked for nothing), and how its
+        reply count compares with the replies in view. Public codes and counts only."""
+        current = self._items.get(owner.id, owner)
+        return {
+            "kind": kind,
+            "post": owner.code,
+            "responses": sum(1 for p in arrived if p.kind == "graphql"),
+            "reply_count": current.reply_count,
+            "replies_seen": self._children_count().get(owner.id, 0),
+            "more_expected": bool(self._more.get(owner.id)),
+        }
 
     def _ingest(self, extraction: Extraction) -> None:
         for item in extraction.items:
