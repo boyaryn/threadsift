@@ -202,7 +202,7 @@ def test_a_tree_within_all_limits_is_done() -> None:
 def test_three_empty_reveals_in_a_row_raise_an_early_warning_and_keep_the_data() -> None:
     site = FakeThreads().add("A")
     for n in range(3):
-        site.add(f"H{n}", "A", hidden_replies=1)
+        site.add(f"H{n}", "A", hidden_replies=2)
     run = Run(site)
     with pytest.raises(EarlyWarning, match="empty_reveals"):
         run.collect("A")
@@ -212,13 +212,54 @@ def test_three_empty_reveals_in_a_row_raise_an_early_warning_and_keep_the_data()
 def test_an_early_warning_on_opened_reply_pages_says_which_pages_and_what_they_showed() -> None:
     site = FakeThreads().add("A")
     for n in range(3):
-        site.add(f"H{n}", "A", hidden_replies=1)
+        site.add(f"H{n}", "A", hidden_replies=2)
     run = Run(site)
     with pytest.raises(EarlyWarning) as warning:
         run.collect("A")
     reveals = warning.value.details()["empty_reveals"]
     assert [(r["kind"], r["post"]) for r in reveals] == [("reply page", f"H{n}") for n in range(3)]
-    assert all(r["reply_count"] == 1 and r["replies_seen"] == 0 for r in reveals)
+    assert all(r["reply_count"] == 2 and r["replies_seen"] == 0 for r in reveals)
+
+
+# --- replies Threads leaves out of a chain are not opened ----------------------
+
+def test_replies_whose_one_reply_a_chain_left_out_are_not_opened() -> None:
+    # Run 27: three replies in a row, each counting one reply Threads does not show this
+    # account. Their pages loaded nothing, three empty reveals ended the run.
+    site = FakeThreads().add("A")
+    for n in range(3):
+        site.add(f"H{n}", "A", hidden_replies=1)
+    run = Run(site)
+    result = run.collect("A")
+    assert result.state == "done"
+    assert site.visits == ["A"]
+    assert run.codes == {"A", "H0", "H1", "H2"}
+
+
+def test_a_hidden_reply_at_the_end_of_a_longer_chain_is_not_opened() -> None:
+    site = FakeThreads().add("A").add("B", "A").add("C", "B").add("D", "C", hidden_replies=1)
+    run = Run(site)
+    assert run.collect("A").state == "done"
+    assert site.visits == ["A"]
+    assert run.codes == {"A", "B", "C", "D"}
+
+
+def test_a_chain_cut_at_its_longest_is_still_followed_on_the_last_posts_page() -> None:
+    site = FakeThreads().add("A").add("B1", "A")
+    for n in range(2, 8):
+        site.add(f"B{n}", f"B{n - 1}")
+    run = Run(site, max_depth=10)
+    assert run.collect("A").state == "done"
+    assert site.visits == ["A", "B5"]  # the chain on A's page shows B1 to B5
+    assert {f"B{n}" for n in range(1, 8)} <= run.codes
+
+
+def test_a_reply_with_a_hidden_and_a_shown_reply_is_still_opened() -> None:
+    site = FakeThreads().add("A").add("B", "A", hidden_replies=1).add("B1", "B")
+    run = Run(site)
+    assert run.collect("A").state == "done"
+    assert site.visits == ["A", "B"]
+    assert "B1" in run.codes
 
 
 def test_normal_gaps_do_not_raise_a_warning() -> None:

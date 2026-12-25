@@ -7,6 +7,10 @@ three structures that say how posts relate to each other are understood:
 
 * ``text_post_app_info.direct_replies``: chains of replies. The first post of a
   chain replies to the page's post; each next post replies to the one before it.
+  A chain goes on through every post whose reply count is exactly 1, up to
+  CHAIN_LIMIT posts. A shorter chain that stops at such a post means its one
+  reply was left out: it is counted, but this account is not shown it (deleted,
+  hidden, or from an account it cannot see). Its own page shows nothing either.
 * ``text_post_app_info.self_thread``: the author's own continuation posts ("2 of 3"),
   chained the same way.
 * ``text_post_app_info.containing_thread``: the page post's ancestors, root first.
@@ -23,6 +27,10 @@ from threadsift.domain import CollectedAuthor, CollectedItem, MediaRef
 QUOTE_KEYS = ("quoted_post", "reposted_post", "quoted_attachment_post")
 # A post whose text_post_app_info has one of these says how other posts relate to it.
 OWNER_KEYS = ("direct_replies", "containing_thread", "self_thread")
+# The most posts a chain of replies shows; a longer chain goes on on its last post's page.
+# Seen in every recorded chain (none was longer, and every one shorter ended at a post
+# with no reply or with several).
+CHAIN_LIMIT = 5
 
 
 class ExtractionError(Exception):
@@ -38,6 +46,8 @@ class Extraction:
     items: list[CollectedItem]
     # post id -> whether more of its direct replies can be loaded by scrolling
     more_replies: dict[str, bool] = field(default_factory=dict)
+    # ids of posts whose one counted reply a chain left out: opening them shows nothing
+    withheld: frozenset[str] = frozenset()
 
 
 def is_post(node: Any) -> bool:
@@ -62,6 +72,7 @@ class _Collector:
         self.parent: dict[str, str] = {}
         self.top_level: set[str] = set()
         self.more_replies: dict[str, bool] = {}
+        self.chain_ends: set[str] = set()  # posts that ended a reply chain early with one reply counted
 
     def visit(self, node: Any) -> None:
         if isinstance(node, list):
@@ -114,6 +125,7 @@ class _Collector:
         if isinstance(replies, dict):
             for chain in _edge_nodes(replies):
                 self._chain(owner_pk, chain.get("posts"))
+                self._note_chain_end(chain.get("posts"))
             page_info = replies.get("page_info")
             if isinstance(page_info, dict):
                 self.more_replies[owner_pk] = bool(page_info.get("has_next_page"))
@@ -126,6 +138,19 @@ class _Collector:
                 continue
             self.parent[str(post["pk"])] = previous
             previous = str(post["pk"])
+
+    def _note_chain_end(self, posts: Any) -> None:
+        """A reply chain shorter than the limit that stops at a post counting one reply."""
+        chain = [p for p in _edge_nodes(posts) if is_post(p)]
+        if not chain or len(chain) >= CHAIN_LIMIT:
+            return
+        last = chain[-1]
+        if (last.get("text_post_app_info") or {}).get("direct_reply_count") == 1:
+            self.chain_ends.add(str(last["pk"]))
+
+    def withheld(self) -> set[str]:
+        """Chain ends whose reply did not turn up anywhere else in the data either."""
+        return self.chain_ends - set(self.parent.values())
 
     def resolve(self, pk: str) -> tuple[str | None, int | None]:
         """The top-level post of a post's thread and its depth, or (None, None)
@@ -278,4 +303,5 @@ def extract(payloads: Iterable[Any], target_code: str) -> Extraction:
         target=target,
         items=items,
         more_replies={pk: more for pk, more in collector.more_replies.items() if pk in keep},
+        withheld=frozenset(collector.withheld() & keep),
     )

@@ -143,6 +143,53 @@ def test_chains_of_a_second_page_share_posts_with_the_first() -> None:
     assert len(ids) == len(set(ids))
 
 
+# --- replies a chain leaves out ------------------------------------------------
+
+def reply_chains(payloads: list[Payload]) -> list[list[dict]]:
+    """The chains of posts in the payloads' direct replies, in place (changing them changes the data)."""
+    return [
+        chain["node"]["posts"]["edges"]
+        for p in payloads for d in walk(p.data)
+        if isinstance(d.get("text_post_app_info"), dict) and isinstance(d["text_post_app_info"].get("direct_replies"), dict)
+        for chain in d["text_post_app_info"]["direct_replies"]["edges"]
+    ]
+
+
+def five_post_chain(payloads: list[Payload]) -> list[dict]:
+    return next(c for c in reply_chains(payloads) if len(c) == 5)
+
+
+def test_chains_as_threads_serves_them_leave_nothing_out() -> None:
+    for case in ("post-with-replies", "reply-page", "nested-reply-page", "reply-page-chain"):
+        assert extract(load(case), target_code(case)).withheld == frozenset()
+
+
+def test_a_chain_that_stops_early_at_a_post_counting_one_reply_left_that_reply_out() -> None:
+    payloads = load("reply-page")
+    chain = five_post_chain(payloads)
+    del chain[-1]  # the last reply is not shown: the chain now stops at a post that counts one
+    last = chain[-1]["node"]
+    assert last["text_post_app_info"]["direct_reply_count"] == 1
+    assert extract(payloads, target_code("reply-page")).withheld == {str(last["pk"])}
+
+
+def test_a_chain_of_the_longest_length_goes_on_elsewhere_and_left_nothing_out() -> None:
+    payloads = load("reply-page")
+    five_post_chain(payloads)[-1]["node"]["text_post_app_info"]["direct_reply_count"] = 1
+    assert extract(payloads, target_code("reply-page")).withheld == frozenset()
+
+
+def test_a_reply_left_out_of_one_chain_but_present_elsewhere_is_not_withheld() -> None:
+    first = load("reply-page-chain")
+    del reply_chains(first)[0][-1]  # the chain now ends at a post counting one reply...
+    ended = str(reply_chains(first)[0][-1]["node"]["pk"])
+    alone = extract(first, target_code("reply-page-chain"))
+    assert alone.withheld == {ended}
+    # ...but that post's own page, in the same data, shows its reply
+    merged = first + load("nested-reply-page")
+    assert extract(merged, target_code("reply-page-chain")).withheld == frozenset()
+
+
 # --- content --------------------------------------------------------------
 
 @pytest.mark.parametrize("case", ["post-with-replies", "media-post", "reply-url", "quote-post", "reply-page"])

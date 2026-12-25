@@ -2,7 +2,8 @@
 
 Threads shows a post's replies as chains and pages them. A page therefore carries
 only part of the tree, and a reply whose own replies are not all in view is opened
-on its own page (a paced, counted navigation, never a click on a "Reply" control).
+on its own page (a paced, counted navigation, never a click on a "Reply" control),
+unless a chain already showed that its one reply is not shown to this account.
 Pages are opened breadth first, so running out of budget loses the deepest and
 latest replies rather than whole top-level branches.
 
@@ -83,6 +84,7 @@ class Expander:
         self._pictures: dict[str, ProfilePicture] = {}  # best picture received per author this URL
         self._pictured: set[str] = set()  # authors whose current best picture has been stored
         self._visited: set[str] = set()
+        self._withheld: set[str] = set()  # posts whose one reply Threads does not show this account
         self._more: dict[str, bool] = {}
         self._summary = StoreSummary()
         self._depth_cut = False
@@ -317,6 +319,7 @@ class Expander:
                 self._store(with_picture)
                 self._mark_pictured(item.author)
         self._more.update(extraction.more_replies)
+        self._withheld.update(extraction.withheld)
 
     # --- profile pictures ------------------------------------------------------
 
@@ -379,7 +382,8 @@ class Expander:
 
     def _unresolved(self) -> list[CollectedItem]:
         """Items below the URL's post that have replies we have not seen (and have
-        not tried to see)."""
+        not tried to see). A reply that a chain left out is not shown on its parent's
+        own page either: opening it would only cost an action and load nothing."""
         counts = self._children_count()
         below = self._descendants()
         return [
@@ -387,6 +391,7 @@ class Expander:
             for item in self._items.values()
             if item.id in below
             and item.id not in self._visited
+            and item.id not in self._withheld
             and item.depth is not None
             and (item.reply_count or 0) > counts.get(item.id, 0)
         ]
