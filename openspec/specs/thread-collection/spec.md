@@ -32,6 +32,10 @@ For each URL it processes, the system SHALL collect the post the URL points to a
 - **WHEN** a post has more direct replies than its first page shows
 - **THEN** scrolling the page loads the further replies in batches, and they are collected as they load until all are collected or a limit applies
 
+#### Scenario: A counted reply that is not shown
+- **WHEN** a chain of replies stops before its longest length at a reply that counts exactly one reply of its own, because that one reply is not shown to the collecting account (deleted, hidden, or from an account it cannot see)
+- **THEN** that reply's page is not opened, since it would show nothing either, and no reveal is counted for it
+
 ### Requirement: Cap the size and depth of reply trees
 The system SHALL stop expanding a reply tree once about 1000 replies have been collected for the URL, and SHALL NOT expand replies deeper than 5 levels below the top-level post. Both limits SHALL be configurable. If a limit cuts off any replies, the URL SHALL be marked partial, with the limit named in the reason.
 

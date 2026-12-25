@@ -177,6 +177,15 @@ def test_growth_that_cannot_be_found_ends_done_after_looking_everywhere_once() -
     assert sorted(site.visits) == ["A", "B", "C", "D"]
 
 
+def test_a_branch_whose_only_new_reply_is_not_shown_is_not_opened() -> None:
+    site = FakeThreads().add("A").add("B", "A").add("C", "A")
+    baseline = baseline_after_full_collection(site)
+    site.nodes["B"]["hidden"] = 1  # B's count goes 0 -> 1, but its one reply is not shown to us
+    run, result = refresh(site, baseline)
+    assert (result.state, result.reason) == ("done", None)
+    assert site.visits == ["A"] and run.budget.url_spent == 1
+
+
 def test_running_out_of_budget_before_finding_them_is_partial() -> None:
     site = branching_site()
     baseline = baseline_after_full_collection(site)

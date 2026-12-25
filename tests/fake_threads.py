@@ -14,6 +14,7 @@ from tests.fakes import FakeNetResponse, FakePage
 
 FIXTURES = Path(__file__).parent / "fixtures"
 GRAPHQL = "https://www.threads.com/api/graphql"
+CHAIN_LIMIT = 5  # the longest chain of replies Threads shows
 
 
 def _template() -> dict:
@@ -106,10 +107,13 @@ class FakeThreads:
         return post
 
     def chains(self, code: str) -> list[list[str]]:
+        """As Threads builds them: a chain goes on through a post that counts exactly one
+        reply (hidden ones included, so a hidden reply ends it), for at most CHAIN_LIMIT posts."""
         out = []
         for child in self.children(code):
             chain = [child]
-            while len(self.children(chain[-1])) == 1:
+            while (len(chain) < CHAIN_LIMIT and len(self.children(chain[-1])) == 1
+                   and not self.nodes[chain[-1]]["hidden"]):
                 chain.append(self.children(chain[-1])[0])
             out.append(chain)
         return out
